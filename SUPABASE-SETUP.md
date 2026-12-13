@@ -48,4 +48,14 @@ alter table public.student_access_codes add column if not exists code_value text
 
 학생이 입력한 질문과 대화 맥락은 답변 생성을 위해 Upstage API로 전송됩니다. 실제 수업 전에 학교의 개인정보 처리 기준과 AI 서비스 사용 안내를 확인해 주세요. 응답 생성은 Upstage 사용량과 요금제에 따라 비용이 발생할 수 있습니다.
 
+## 6. 수업 주제 설정 기능 추가
+
+기존 Supabase 프로젝트라면 SQL Editor에서 `supabase-learning-features.sql` 전체를 한 번 실행합니다. 이 설정은 교사별 수업 주제·목표를 저장하고 담당 학생만 읽도록 RLS를 적용합니다. 외부 배포 자료 주소는 `/supabase-learning-features.sql`입니다.
+
+교사용 대시보드의 `이번 수업 설정`에서 주제와 목표를 저장하면 학생 화면에 나타납니다. AI 코치도 이 수업 맥락을 참고하므로, Supabase `Edge Functions`에서 `writing-coach`를 열어 최신 `/writing-coach-index-ascii.ts` 코드로 교체하고 다시 배포해야 합니다. 이때 새 코드도 ASCII 문자만 포함되어 대시보드 편집기에서 한글이 깨지지 않습니다.
+
+초안과 수정본은 대화의 `messages` JSON에 기록되어 기존 30일 만료·교사 삭제 규칙을 그대로 따릅니다. 학생은 저장본을 나란히 비교하고 `.txt` 파일로 내려받을 수 있습니다.
+
+교사용 대시보드의 `학생별 성장 요약`에는 질문 수, 자주 도움받은 영역, 초안·수정본 저장 횟수, 최근 활동이 표시됩니다. 이 값은 기존 대화 기록을 읽어 계산하므로 별도 학생 정보 테이블을 추가하지 않습니다.
+
 > 실제 학생 정보를 넣기 전에 학교의 개인정보 처리 기준과 Supabase 프로젝트의 지역·접근 정책을 확인해 주세요.

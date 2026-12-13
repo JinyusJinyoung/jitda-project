@@ -12,6 +12,7 @@ let student = null;
 let teacher = null;
 let sessions = [];
 let students = [];
+let lessonSetting = { topic: '', goal: '' };
 let activeId = null;
 let dashboardSelectedId = null;
 let teacherMode = false;
@@ -37,6 +38,7 @@ function messageFrom(error) {
   const text = String(error?.message || error || '알 수 없는 오류가 발생했습니다.');
   if (/Failed to fetch|NetworkError/i.test(text)) return '서버에 연결되지 않았어요. 인터넷과 Supabase 프로젝트 주소를 확인해 주세요.';
   if (/delete_teacher_conversation|schema cache/i.test(text)) return 'Supabase에 삭제 권한 설정이 아직 적용되지 않았습니다. 삭제 기능 SQL을 SQL Editor에서 실행해 주세요.';
+  if (/class_settings/i.test(text)) return '수업 주제 기능을 위한 Supabase 설정이 필요합니다. supabase-learning-features.sql을 SQL Editor에서 실행해 주세요.';
   if (/Could not find the table|Could not find the function|does not exist/i.test(text)) return 'Supabase 설정이 아직 적용되지 않았어요. 프로젝트에서 supabase-schema.sql을 실행해 주세요.';
   if (/Failed to send a request to the Edge Function|Function not found|writing-coach/i.test(text)) return 'AI 기능이 아직 Supabase에 배포되지 않았습니다. writing-coach 함수를 배포해 주세요.';
   if (/Invalid login credentials|invalid_credentials|invalid_grant|user_not_found/i.test(text)) return '이메일 또는 비밀번호가 맞지 않습니다. Supabase Authentication > Users에 계정이 있는지, 입력값과 비밀번호를 확인해 주세요.';
@@ -132,11 +134,46 @@ function addMessage(role, text, html = false) {
   chat.scrollTop = chat.scrollHeight;
   return row;
 }
+function addArtifactMessage(message) {
+  const row = document.createElement('div');
+  row.className = 'message user artifact-message';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  const label = document.createElement('span');
+  label.className = 'artifact-label';
+  label.textContent = message.artifact_type === 'revision' ? '나의 수정본 저장' : '나의 초안 저장';
+  const text = document.createElement('span');
+  text.textContent = message.text;
+  bubble.append(label, text);
+  row.appendChild(bubble);
+  chat.appendChild(row);
+  chat.scrollTop = chat.scrollHeight;
+}
+function sessionArtifacts(session = sessions.find((item) => item.id === activeId)) {
+  const messages = session?.messages || [];
+  return {
+    draft: messages.filter((message) => message.role === 'artifact' && message.artifact_type === 'draft').at(-1) || null,
+    revision: messages.filter((message) => message.role === 'artifact' && message.artifact_type === 'revision').at(-1) || null
+  };
+}
+function renderWritingProgress(session = sessions.find((item) => item.id === activeId)) {
+  const { draft, revision } = sessionArtifacts(session);
+  const compare = $('writingCompare');
+  compare.classList.toggle('hidden', !draft && !revision);
+  $('draftText').textContent = draft?.text || '아직 저장한 초안이 없어요.';
+  $('revisionText').textContent = revision?.text || '초안을 고친 뒤 수정본을 저장해 보세요.';
+  $('draftTime').textContent = draft ? `저장 ${formatDate(draft.saved_at)}` : '';
+  $('revisionTime').textContent = revision ? `저장 ${formatDate(revision.saved_at)}` : '';
+  $('saveDraft').disabled = !student || !input.value.trim();
+  $('saveRevision').disabled = !student || !input.value.trim();
+  $('exportWriting').disabled = !draft && !revision;
+}
 function setActive(session) {
   activeId = session.id;
   chat.innerHTML = '';
   welcome.classList.add('hidden');
-  session.messages.forEach((m) => addMessage(m.role, m.text, m.role === 'assistant'));
+  session.messages.forEach((m) => m.role === 'artifact' ? addArtifactMessage(m) : addMessage(m.role, m.text, m.role === 'assistant'));
+  renderWritingProgress(session);
   renderHistory();
 }
 function newSession() {
@@ -144,6 +181,7 @@ function newSession() {
   chat.innerHTML = '';
   welcome.classList.remove('hidden');
   input.focus();
+  renderWritingProgress(null);
   renderHistory();
 }
 function renderHistory() {
@@ -168,7 +206,11 @@ async function requestWritingCoach(messages) {
       Authorization: `Bearer ${authSession.access_token}`,
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify({ messages: messages.slice(-12).map(({ role, text }) => ({ role, content: text })) })
+    body: JSON.stringify({
+      messages: messages.filter(({ role }) => role === 'user' || role === 'assistant').slice(-12).map(({ role, text }) => ({ role, content: text })),
+      topic: lessonSetting.topic,
+      goal: lessonSetting.goal
+    })
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || data.message || `AI 요청 오류 (${response.status})`);
@@ -181,6 +223,51 @@ async function saveConversation(session) {
   const rows = await api('/rest/v1/conversations?on_conflict=id', { method: 'POST', body: payload, prefer: 'resolution=merge-duplicates,return=representation' });
   const saved = Array.isArray(rows) ? rows[0] : rows;
   if (saved) Object.assign(session, saved);
+}
+async function saveWritingArtifact(type) {
+  if (!student) { showNotice('학생 접속 코드로 먼저 들어와 주세요.'); return; }
+  const text = input.value.trim();
+  if (!text) { showNotice(type === 'draft' ? '먼저 초안을 입력해 주세요.' : '수정한 글을 입력해 주세요.'); return; }
+  let session = sessions.find((item) => item.id === activeId);
+  if (!session) {
+    session = { id: crypto.randomUUID(), student_id: student.id, title: [...text].slice(0, 24).join('') + ([...text].length > 24 ? '…' : ''), messages: [], created_at: new Date().toISOString() };
+    sessions.unshift(session);
+    activeId = session.id;
+    welcome.classList.add('hidden');
+  }
+  const artifact = { role: 'artifact', artifact_type: type, text, saved_at: new Date().toISOString() };
+  session.messages.push(artifact);
+  session.updated_at = artifact.saved_at;
+  addArtifactMessage(artifact);
+  renderHistory();
+  renderWritingProgress(session);
+  try {
+    await saveConversation(session);
+    showNotice(type === 'draft' ? '초안을 저장했어요. 수정한 뒤 수정본도 저장해 보세요.' : '수정본을 저장했어요. 초안과 나란히 비교할 수 있어요.', 'success');
+  } catch (error) {
+    session.messages = session.messages.filter((message) => message !== artifact);
+    renderWritingProgress(session);
+    setActive(session);
+    showNotice(`글을 저장하지 못했어요. ${messageFrom(error)}`);
+  }
+}
+function exportStudentWriting() {
+  const session = sessions.find((item) => item.id === activeId);
+  const { draft, revision } = sessionArtifacts(session);
+  if (!draft && !revision) { showNotice('먼저 초안이나 수정본을 저장해 주세요.'); return; }
+  const parts = ['문장숲 영어 글쓰기 기록', `저장 날짜: ${new Intl.DateTimeFormat('ko-KR', { dateStyle: 'long' }).format(new Date())}`];
+  if (draft) parts.push(`초안\n${draft.text}`);
+  if (revision) parts.push(`수정본\n${revision.text}`);
+  const blob = new Blob([`\uFEFF${parts.join('\n\n')}`], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `munjangsoop-writing-${new Date().toISOString().slice(0, 10)}.txt`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showNotice('초안과 수정본을 텍스트 파일로 저장했어요.', 'success');
 }
 async function submitMessage(text) {
   text = text.trim();
@@ -197,6 +284,7 @@ async function submitMessage(text) {
   addMessage('user', text);
   input.value = '';
   input.style.height = 'auto';
+  renderWritingProgress(session);
   renderHistory();
   const typing = document.createElement('div');
   typing.className = 'message assistant';
@@ -240,6 +328,23 @@ async function loadStudentConversations() {
   sessions = await api(query) || [];
   renderHistory();
 }
+function renderStudentLessonSetting() {
+  const banner = $('studentLessonTopic');
+  const topic = lessonSetting.topic.trim();
+  if (!topic) { banner.classList.add('hidden'); return; }
+  $('studentLessonTopicText').textContent = topic + (lessonSetting.goal ? ` · 목표: ${lessonSetting.goal}` : '');
+  banner.classList.remove('hidden');
+}
+async function loadStudentLessonSetting() {
+  lessonSetting = { topic: '', goal: '' };
+  try {
+    const rows = await api(`/rest/v1/class_settings?select=topic,goal&teacher_id=eq.${encodeURIComponent(student.teacher_id)}&limit=1`);
+    if (rows?.[0]) lessonSetting = { topic: rows[0].topic || '', goal: rows[0].goal || '' };
+  } catch (error) {
+    console.warn('수업 주제를 불러오지 못했습니다.', error);
+  }
+  renderStudentLessonSetting();
+}
 
 async function enterStudentCode(rawCode) {
   const code = rawCode.toUpperCase().replace(/[^A-HJ-NP-Z2-9]/g, '');
@@ -249,10 +354,11 @@ async function enterStudentCode(rawCode) {
   const profile = Array.isArray(result) ? result[0] : result;
   if (!profile?.student_id) throw new Error('접속 코드를 확인할 수 없습니다.');
   student = { id: profile.student_id, nickname: profile.nickname, teacher_id: profile.teacher_id };
-  await loadStudentConversations();
+  await Promise.all([loadStudentConversations(), loadStudentLessonSetting()]);
   activeId = null;
   chat.innerHTML = '';
   welcome.classList.remove('hidden');
+  renderWritingProgress(null);
   $('identitySwitchLabel').textContent = student.nickname;
   $('identitySwitch').setAttribute('aria-label', `현재 학생 ${student.nickname}. 접속 코드 변경`);
   $('profileAvatar').textContent = [...student.nickname][0] || '학';
@@ -269,7 +375,8 @@ async function restoreStudent() {
     const profile = Array.isArray(result) ? result[0] : result;
     if (!profile?.student_id) return false;
     student = { id: profile.student_id, nickname: profile.nickname, teacher_id: profile.teacher_id };
-    await loadStudentConversations();
+    await Promise.all([loadStudentConversations(), loadStudentLessonSetting()]);
+    renderWritingProgress(null);
     $('identitySwitchLabel').textContent = student.nickname;
     $('profileAvatar').textContent = [...student.nickname][0] || '학';
     $('profileName').textContent = student.nickname;
@@ -348,7 +455,36 @@ async function loadTeacherData() {
   students = students.map((item) => ({ ...item, activeCode: latestCodes.get(item.id) || null }));
   sessions = conversations || [];
   renderTeacherStudents();
+  await loadTeacherLessonSetting();
   renderDashboard();
+}
+async function loadTeacherLessonSetting() {
+  const status = $('lessonSettingStatus');
+  status.classList.remove('error');
+  try {
+    const rows = await api(`/rest/v1/class_settings?select=topic,goal&teacher_id=eq.${encodeURIComponent(teacher.user_id)}&limit=1`);
+    lessonSetting = { topic: rows?.[0]?.topic || '', goal: rows?.[0]?.goal || '' };
+    $('lessonTopicInput').value = lessonSetting.topic;
+    $('lessonGoalInput').value = lessonSetting.goal;
+    status.textContent = lessonSetting.topic ? '저장된 수업 주제가 학생 화면에 표시됩니다.' : '아직 주제를 정하지 않았어요.';
+  } catch (error) {
+    status.textContent = messageFrom(error);
+    status.classList.add('error');
+  }
+}
+async function saveTeacherLessonSetting() {
+  const topic = $('lessonTopicInput').value.trim();
+  const goal = $('lessonGoalInput').value.trim();
+  if (!topic) throw new Error('학생에게 보여줄 수업 주제를 입력해 주세요.');
+  await api('/rest/v1/class_settings?on_conflict=teacher_id', {
+    method: 'POST',
+    body: { teacher_id: teacher.user_id, topic, goal, updated_at: new Date().toISOString() },
+    prefer: 'resolution=merge-duplicates,return=representation'
+  });
+  lessonSetting = { topic, goal };
+  $('lessonSettingStatus').classList.remove('error');
+  $('lessonSettingStatus').textContent = '수업 주제를 저장했어요. 학생 화면에 바로 반영됩니다.';
+  showNotice('이번 수업 주제를 저장했습니다.', 'success');
 }
 function topicFor(session) {
   const text = (session.messages || []).filter((m) => m.role === 'user').map((m) => m.text).join(' ').toLowerCase();
@@ -396,6 +532,38 @@ function renderTeacherStudents() {
     list.appendChild(row);
   });
 }
+function renderGrowthSummary() {
+  const list = $('growthSummaryList');
+  if (!students.length) {
+    list.innerHTML = '<div class="empty-records">학생을 등록하면 대화와 글쓰기 저장 기록을 바탕으로 성장 흐름이 보여요.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  students.forEach((studentProfile) => {
+    const studentSessions = sessions.filter((session) => session.student_id === studentProfile.id);
+    const messages = studentSessions.flatMap((session) => session.messages || []);
+    const questions = messages.filter((message) => message.role === 'user').length;
+    const drafts = messages.filter((message) => message.role === 'artifact' && message.artifact_type === 'draft').length;
+    const revisions = messages.filter((message) => message.role === 'artifact' && message.artifact_type === 'revision').length;
+    const areas = {};
+    studentSessions.forEach((session) => {
+      const count = (session.messages || []).filter((message) => message.role === 'user').length;
+      if (count) areas[topicFor(session)] = (areas[topicFor(session)] || 0) + count;
+    });
+    const focus = Object.entries(areas).sort((a, b) => b[1] - a[1])[0]?.[0] || '아직 없음';
+    const stage = revisions > 0 ? '수정본 기록' : drafts > 0 ? '수정 연습 중' : questions > 0 ? '질문 연습 중' : '시작 전';
+    const lastActivity = studentSessions.map((session) => session.updated_at).filter(Boolean).sort().at(-1);
+    const row = document.createElement('div');
+    row.className = 'growth-student-row';
+    const name = document.createElement('div'); name.className = 'growth-student-name'; name.textContent = studentProfile.nickname;
+    const progress = document.createElement('div'); progress.className = 'growth-progress'; progress.dataset.stage = stage;
+    const dot = document.createElement('i'); const stageLabel = document.createElement('span'); stageLabel.textContent = stage; progress.append(dot, stageLabel);
+    const counts = document.createElement('div'); counts.className = 'growth-counts'; counts.textContent = `${questions}개 질문 · 자주 도움받은 영역: ${focus} · 초안 ${drafts} / 수정본 ${revisions}`;
+    const activity = document.createElement('div'); activity.className = 'growth-activity'; activity.textContent = lastActivity ? formatDate(lastActivity) : '아직 활동 없음';
+    row.append(name, progress, counts, activity);
+    list.appendChild(row);
+  });
+}
 function renderDashboard() {
   const questionCount = sessions.reduce((sum, session) => sum + (session.messages || []).filter((m) => m.role === 'user').length, 0);
   $('statStudents').textContent = students.length;
@@ -406,6 +574,7 @@ function renderDashboard() {
   const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
   $('statTopic').textContent = top?.[0] || '—';
   $('statTopicHint').textContent = top ? `${top[1]}개 질문에서 나타났어요` : '대화가 쌓이면 표시됩니다';
+  renderGrowthSummary();
   const search = $('recordSearch').value.trim().toLowerCase();
   const studentNames = new Map(students.map((item) => [item.id, item.nickname]));
   const filtered = sessions.filter((session) => `${studentNames.get(session.student_id) || ''} ${session.title} ${(session.messages || []).map((m) => m.text).join(' ')}`.toLowerCase().includes(search));
@@ -438,8 +607,9 @@ function renderDashboard() {
   const transcript = body.querySelector('.transcript');
   (selected.messages || []).forEach((message) => {
     const line = document.createElement('div'); line.className = `transcript-line${message.role === 'user' ? ' student-line' : ''}`;
-    const who = document.createElement('span'); who.className = 'transcript-who'; who.textContent = message.role === 'user' ? `${studentNames.get(selected.student_id) || '학생'}의 질문` : '글쓰기 안내';
-    const text = document.createElement('span'); text.textContent = String(message.text || '').replace(/<br\s*\/?\s*>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+    const who = document.createElement('span'); who.className = 'transcript-who';
+    who.textContent = message.role === 'user' ? `${studentNames.get(selected.student_id) || '학생'}의 질문` : message.role === 'artifact' ? (message.artifact_type === 'revision' ? '학생 수정본' : '학생 초안') : '글쓰기 안내';
+    const text = document.createElement('span'); text.textContent = message.role === 'artifact' ? String(message.text || '') : String(message.text || '').replace(/<br\s*\/?\s*>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
     line.append(who, text); transcript.appendChild(line);
   });
 }
@@ -582,7 +752,10 @@ function bindEvents() {
   });
   $('teacherSignOut').addEventListener('click', () => { removeAuth('teacher'); teacher = null; closeTeacherDashboard(); });
   $('chatForm').addEventListener('submit', (event) => { event.preventDefault(); submitMessage(input.value); });
-  input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; });
+  $('saveDraft').addEventListener('click', () => saveWritingArtifact('draft'));
+  $('saveRevision').addEventListener('click', () => saveWritingArtifact('revision'));
+  $('exportWriting').addEventListener('click', exportStudentWriting);
+  input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; renderWritingProgress(); });
   input.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('chatForm').requestSubmit(); } });
   document.querySelectorAll('.prompt-chip').forEach((button) => button.addEventListener('click', () => submitMessage(button.dataset.prompt)));
   $('newChat').addEventListener('click', newSession);
@@ -599,6 +772,14 @@ function bindEvents() {
     try { await addStudent($('newStudentNickname').value); }
     catch (error) { showNotice(messageFrom(error)); }
     finally { $('createStudentButton').disabled = false; }
+  });
+  $('lessonSettingForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = $('saveLessonSetting'); button.disabled = true; button.textContent = '저장 중…';
+    $('lessonSettingStatus').classList.remove('error');
+    try { await saveTeacherLessonSetting(); }
+    catch (error) { $('lessonSettingStatus').textContent = messageFrom(error); $('lessonSettingStatus').classList.add('error'); }
+    finally { button.disabled = false; button.textContent = '수업 주제 저장'; }
   });
   $('copyAccessCode').addEventListener('click', async () => {
     try { await copyText($('newAccessCode').textContent); showNotice('접속 코드를 복사했습니다.', 'success'); }

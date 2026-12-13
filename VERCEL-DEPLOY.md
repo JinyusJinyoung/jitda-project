@@ -25,4 +25,4 @@
 
 ## 배포 후 제공 파일
 
-`/supabase-schema.sql`, `/supabase-delete-function.sql`, `/writing-coach-index-ascii.ts` 경로는 설정 도움 자료로 공개됩니다. 여기에는 비밀 키가 포함되지 않습니다.
+`/supabase-schema.sql`, `/supabase-delete-function.sql`, `/supabase-learning-features.sql`, `/writing-coach-index-ascii.ts` 경로는 설정 도움 자료로 공개됩니다. 여기에는 비밀 키가 포함되지 않습니다.

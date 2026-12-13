@@ -10,6 +10,13 @@ create table if not exists public.teacher_profiles (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.class_settings (
+  teacher_id uuid primary key references public.teacher_profiles(user_id) on delete cascade,
+  topic text not null default '' check (char_length(topic) <= 160),
+  goal text not null default '' check (char_length(goal) <= 240),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.student_profiles (
   id uuid primary key default gen_random_uuid(),
   teacher_id uuid not null references auth.users(id) on delete cascade,
@@ -140,6 +147,7 @@ end;
 $$;
 
 alter table public.teacher_profiles enable row level security;
+alter table public.class_settings enable row level security;
 alter table public.student_profiles enable row level security;
 alter table public.student_access_codes enable row level security;
 alter table public.student_access enable row level security;
@@ -148,6 +156,28 @@ alter table public.conversations enable row level security;
 drop policy if exists "teachers can read own profile" on public.teacher_profiles;
 create policy "teachers can read own profile" on public.teacher_profiles
 for select to authenticated using (user_id = auth.uid());
+
+drop policy if exists "teachers and linked students can read class settings" on public.class_settings;
+create policy "teachers and linked students can read class settings" on public.class_settings
+for select to authenticated using (
+  teacher_id = auth.uid()
+  or exists (
+    select 1 from public.student_profiles s
+    where s.teacher_id = class_settings.teacher_id and public.is_linked_student(s.id)
+  )
+);
+
+drop policy if exists "teachers can insert own class settings" on public.class_settings;
+create policy "teachers can insert own class settings" on public.class_settings
+for insert to authenticated with check (
+  teacher_id = auth.uid() and exists (select 1 from public.teacher_profiles t where t.user_id = auth.uid())
+);
+
+drop policy if exists "teachers can update own class settings" on public.class_settings;
+create policy "teachers can update own class settings" on public.class_settings
+for update to authenticated
+using (teacher_id = auth.uid() and exists (select 1 from public.teacher_profiles t where t.user_id = auth.uid()))
+with check (teacher_id = auth.uid() and exists (select 1 from public.teacher_profiles t where t.user_id = auth.uid()));
 
 drop policy if exists "teachers and linked student can read student profile" on public.student_profiles;
 create policy "teachers and linked student can read student profile" on public.student_profiles
@@ -208,6 +238,7 @@ using (public.is_linked_student(student_id));
 
 grant usage on schema public to anon, authenticated;
 grant select on public.teacher_profiles to authenticated;
+grant select, insert, update on public.class_settings to authenticated;
 grant select, insert, update, delete on public.student_profiles to authenticated;
 grant select, insert, update, delete on public.student_access_codes to authenticated;
 grant select on public.student_access to authenticated;
