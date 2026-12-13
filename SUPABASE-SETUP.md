@@ -41,7 +41,7 @@ alter table public.student_access_codes add column if not exists code_value text
 
 1. Supabase 대시보드에서 프로젝트의 `Edge Functions`로 이동합니다.
 2. `Deploy a new function` → `Via Editor`를 선택하고 함수 이름을 `writing-coach`로 입력합니다.
-3. 프로젝트의 `supabase/functions/writing-coach/index-ascii.ts` 파일 전체를 복사해 편집기에 붙여넣고 `Deploy function`을 누릅니다. 이 파일은 한글 문구를 ASCII-safe 방식으로 담아 대시보드 편집기에서 글자가 깨지는 문제를 피합니다. 개발 미리보기에서는 `/supabase/functions/writing-coach/index-ascii.ts`, 외부 배포 후에는 `/writing-coach-index-ascii.ts`로 열 수 있습니다. 이미 깨진 한글이 보이는 편집기 내용은 배포하지 말고, 새 ASCII 파일 내용으로 전체 교체하세요.
+3. 프로젝트의 `supabase/functions/writing-coach/index-ascii.ts` 파일 전체를 복사해 편집기에 붙여넣고 `Deploy function`을 누릅니다. 이 파일은 한글 문구를 ASCII-safe 방식으로 담아 대시보드 편집기에서 글자가 깨지는 문제를 피합니다. 복사 실수를 줄이려면 일반 텍스트 파일 `/writing-coach-edge-function.txt`를 열어 코드만 복사하세요. 이미 깨진 한글이 보이는 편집기 내용은 배포하지 말고, 새 ASCII 파일 내용으로 전체 교체하세요.
 4. Supabase 프로젝트의 `Settings` → `Edge Functions` → `Secrets`에서 이름 `UPSTAGE_API_KEY`를 만들고, Upstage 키를 값으로 입력해 저장합니다. 이 값은 Supabase 서버에만 보관합니다. 작업공간의 `.env`에 저장된 값이 Supabase에 자동 복사되지는 않습니다.
 5. Edge Function 설정에서 JWT 인증 검사가 켜져 있는지 확인합니다. 학생은 익명 로그인 세션으로 함수를 호출합니다.
 6. 앱에서 학생 접속 코드로 로그인해 질문을 보내고, Solar가 학생 수준에 맞춰 질문과 힌트를 돌려주는지 확인합니다.
